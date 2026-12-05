@@ -56,11 +56,11 @@ on:
       GIT_TOKEN:
         required: false
       RESPONSA_NPM_HOSTNAME:
-        required: false
+        required: true
       RESPONSA_NPM_TOKEN:
-        required: false
+        required: true
       RESPONSA_NPM_SCOPE:
-        required: false
+        required: true
       CORE_REPOSITORY_SSH_PRIVATE_KEY:
         required: false
 env:
@@ -98,6 +98,11 @@ jobs:
           NPM_SCOPE: "${{ secrets.RESPONSA_NPM_SCOPE }}"
           NPM_TOKEN: "${{ secrets.RESPONSA_NPM_TOKEN }}"
         run: |
+          # Verdaccio requires authentication to read @responsa/* (security finding #55)
+          if [ -z "$NPM_TOKEN" ] || [ -z "$NPM_HOSTNAME" ]; then
+            echo "::error::RESPONSA_NPM_TOKEN/RESPONSA_NPM_HOSTNAME are empty: the Verdaccio rejects anonymous installs of @responsa/*"
+            exit 1
+          fi
           TAGS="-t registry.goresponsa.com/${{ inputs.project }}/${{ inputs.name }}:${{ inputs.latest-tag }}"
     
           if [ -n "${{ inputs.version }}" ]; then
@@ -111,6 +116,8 @@ jobs:
             --secret type=env,id=npm_hostname,env=NPM_HOSTNAME \
             --secret type=env,id=npm_token,env=NPM_TOKEN \
             --secret type=env,id=npm_scope,env=NPM_SCOPE \
+            --build-arg NPM_HOSTNAME="$NPM_HOSTNAME" \
+            --build-arg NPM_SCOPE="$NPM_SCOPE" \
             --build-arg CI_PUTS_HERE_LAST_GIT_COMMIT="${{ inputs.sha }}" \
             --build-arg CI_PUTS_HERE_DEPLOY_DATE="${{ steps.time.outputs.time }}" \
             --build-arg GIT_USERNAME="${{ secrets.GIT_USERNAME }}" \
@@ -125,6 +132,8 @@ jobs:
             --secret type=env,id=npm_hostname,env=NPM_HOSTNAME \
             --secret type=env,id=npm_token,env=NPM_TOKEN \
             --secret type=env,id=npm_scope,env=NPM_SCOPE \
+            --build-arg NPM_HOSTNAME="$NPM_HOSTNAME" \
+            --build-arg NPM_SCOPE="$NPM_SCOPE" \
             --build-arg CI_PUTS_HERE_LAST_GIT_COMMIT="${{ inputs.sha }}" \
             --build-arg CI_PUTS_HERE_DEPLOY_DATE="${{ steps.time.outputs.time }}" \
             --build-arg GIT_USERNAME="${{ secrets.GIT_USERNAME }}" \

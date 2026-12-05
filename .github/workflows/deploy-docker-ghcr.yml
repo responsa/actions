@@ -393,6 +393,9 @@ jobs:
       - name: Prepare build args
         if: steps.skip.outputs.skipped != 'true' && inputs.push_mode != 'publish'
         id: build-args
+        env:
+          NPM_HOSTNAME_VALUE: ${{ secrets.NPM_HOSTNAME || secrets.RESPONSA_NPM_HOSTNAME }}
+          NPM_SCOPE_VALUE: ${{ secrets.NPM_SCOPE || secrets.RESPONSA_NPM_SCOPE }}
         run: |
           # Build the arguments list
           ARGS=""
@@ -412,7 +415,18 @@ jobs:
           # Common args
           ARGS="$ARGS
           VERSION=${{ steps.resolve.outputs.version }}"
-          
+
+          # npm registry host and scope are not credentials: also passed as build-args
+          # for Dockerfiles that read them from ARG (the token only travels as a BuildKit secret)
+          if [ -n "$NPM_HOSTNAME_VALUE" ]; then
+            ARGS="$ARGS
+          NPM_HOSTNAME=$NPM_HOSTNAME_VALUE"
+          fi
+          if [ -n "$NPM_SCOPE_VALUE" ]; then
+            ARGS="$ARGS
+          NPM_SCOPE=$NPM_SCOPE_VALUE"
+          fi
+
           # Git credentials if provided
           if [ -n "${{ secrets.GIT_USERNAME }}" ]; then
             ARGS="$ARGS
@@ -444,29 +458,46 @@ jobs:
       - name: Prepare build secrets
         if: steps.skip.outputs.skipped != 'true' && inputs.push_mode != 'publish'
         id: build-secrets
+        env:
+          # Fallback on the org secrets: works when the caller uses `secrets: inherit`
+          NPM_HOSTNAME_VALUE: ${{ secrets.NPM_HOSTNAME || secrets.RESPONSA_NPM_HOSTNAME }}
+          NPM_TOKEN_VALUE: ${{ secrets.NPM_TOKEN || secrets.RESPONSA_NPM_TOKEN }}
+          NPM_SCOPE_VALUE: ${{ secrets.NPM_SCOPE || secrets.RESPONSA_NPM_SCOPE }}
+          # the job runs in inputs.folder: resolve the path from the workspace root
+          DOCKERFILE_PATH: ${{ github.workspace }}/${{ inputs.folder }}/${{ inputs.dockerfile }}
         run: |
+          # Verdaccio requires authentication to read @responsa/* (security finding #55):
+          # a Dockerfile that mounts the npm token must not build without it.
+          if grep -Eq 'id=npm_token' "$DOCKERFILE_PATH" && [ -z "$NPM_TOKEN_VALUE" ]; then
+            echo "::error file=$DOCKERFILE_PATH::the Dockerfile mounts the npm_token secret but none was passed: map NPM_HOSTNAME/NPM_TOKEN/NPM_SCOPE to secrets.RESPONSA_NPM_* in the caller (or use secrets: inherit)"
+            exit 1
+          fi
+          if grep -Eq '^[[:space:]]*ARG[[:space:]]+NPM_TOKEN' "$DOCKERFILE_PATH"; then
+            echo "::warning file=$DOCKERFILE_PATH::ARG NPM_TOKEN is never passed: the install runs without a token and the Verdaccio answers 401. Port the Dockerfile to the BuildKit secret template (docs ci-cd.md, decision K1)"
+          fi
+
           SECRETS=""
-          
-          if [ -n "${{ secrets.NPM_HOSTNAME }}" ]; then
-            SECRETS="npm_hostname=${{ secrets.NPM_HOSTNAME }}"
+
+          if [ -n "$NPM_HOSTNAME_VALUE" ]; then
+            SECRETS="npm_hostname=$NPM_HOSTNAME_VALUE"
           fi
-          if [ -n "${{ secrets.NPM_TOKEN }}" ]; then
+          if [ -n "$NPM_TOKEN_VALUE" ]; then
             if [ -n "$SECRETS" ]; then
               SECRETS="$SECRETS
-          npm_token=${{ secrets.NPM_TOKEN }}"
+          npm_token=$NPM_TOKEN_VALUE"
             else
-              SECRETS="npm_token=${{ secrets.NPM_TOKEN }}"
+              SECRETS="npm_token=$NPM_TOKEN_VALUE"
             fi
           fi
-          if [ -n "${{ secrets.NPM_SCOPE }}" ]; then
+          if [ -n "$NPM_SCOPE_VALUE" ]; then
             if [ -n "$SECRETS" ]; then
               SECRETS="$SECRETS
-          npm_scope=${{ secrets.NPM_SCOPE }}"
+          npm_scope=$NPM_SCOPE_VALUE"
             else
-              SECRETS="npm_scope=${{ secrets.NPM_SCOPE }}"
+              SECRETS="npm_scope=$NPM_SCOPE_VALUE"
             fi
           fi
-          
+
           # Use heredoc to preserve multiline
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "secrets<<$EOF" >> $GITHUB_OUTPUT
