@@ -527,6 +527,8 @@ jobs:
           file: ${{ inputs.folder }}/${{ inputs.dockerfile }}
           platforms: ${{ inputs.platforms }}
           push: ${{ inputs.push }}
+          # trial: keep the image in the local daemon when not pushed, so the security scan can read it
+          load: ${{ !inputs.push && !contains(inputs.platforms, ',') }}
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -602,3 +604,19 @@ jobs:
           echo "# Specific version" >> $GITHUB_STEP_SUMMARY
           echo "docker pull ${{ steps.image-name.outputs.full }}:${{ steps.resolve.outputs.version }}" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
+
+      # report only: after deploy and healthchecks, never fails the job; publish re-tags an image already scanned at prebuild
+      - name: Security scan (report only)
+        if: steps.skip.outputs.skipped != 'true' && inputs.push_mode != 'publish'
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: responsa/actions/security-scan@security-scan-trial
+        with:
+          image-name: ${{ steps.image-name.outputs.full }}
+          digest: ${{ steps.build-push.outputs.digest }}
+          tags: ${{ steps.tags.outputs.tags }}
+          pushed: ${{ inputs.push }}
+          platforms: ${{ inputs.platforms }}
+          context: ${{ inputs.folder }}
+          dockerfile: ${{ inputs.dockerfile }}
+          artifact-name: security-scan-${{ steps.resolve.outputs.name }}

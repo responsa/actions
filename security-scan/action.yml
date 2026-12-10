@@ -1,0 +1,71 @@
+name: Security scan (report only)
+description: >-
+  Trivy on the built image (vulnerabilities, secrets) and on the Dockerfile,
+  zizmor on the caller's GitHub workflows. Writes a job summary and a JSON
+  artifact. Never fails the build: callers set continue-on-error on the step.
+
+inputs:
+  image-name:
+    description: 'Full image name without tag (e.g. ghcr.io/responsa/foo)'
+    required: false
+    default: ''
+  digest:
+    description: 'Digest of the pushed image. With pushed=true the image is scanned from the registry'
+    required: false
+    default: ''
+  tags:
+    description: 'Comma-separated tags. With pushed=false the first tag is scanned from the local Docker daemon, if present'
+    required: false
+    default: ''
+  pushed:
+    description: 'Whether the image was pushed to the registry'
+    required: false
+    default: 'true'
+  platforms:
+    description: 'Build platforms; the first one is scanned'
+    required: false
+    default: 'linux/amd64'
+  context:
+    description: 'Build context, relative to the workspace'
+    required: false
+    default: '.'
+  dockerfile:
+    description: 'Dockerfile path, relative to the context'
+    required: false
+    default: 'Dockerfile'
+  artifact-name:
+    description: 'Name of the uploaded JSON artifact'
+    required: false
+    default: 'security-scan'
+  github-token:
+    description: 'Token for zizmor online audits (GitHub API only)'
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Scan
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        IMAGE_NAME: ${{ inputs.image-name }}
+        IMAGE_DIGEST: ${{ inputs.digest }}
+        IMAGE_TAGS: ${{ inputs.tags }}
+        IMAGE_PUSHED: ${{ inputs.pushed }}
+        PLATFORMS: ${{ inputs.platforms }}
+        CONTEXT_DIR: ${{ inputs.context }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        OUT_DIR: ${{ runner.temp }}/security-scan
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/scan.sh"'
+
+    - name: Upload report
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/security-scan
+        retention-days: 30
+        overwrite: true
+        if-no-files-found: ignore
