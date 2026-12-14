@@ -1,0 +1,138 @@
+name: Generate SBOM
+
+# Reusable workflow for the company SBOM (openspec add-company-sbom, design D2-D4, task 4.1).
+# Called by `sbom.yml` in the repository that owns a GHCR package, started by the aggregator
+# responsa/sbom-inventory with workflow_dispatch. The caller's GITHUB_TOKEN reads the private package:
+# no secret, no AWS credential, no write anywhere.
+#
+# - Resolves the digest of the linux/amd64 manifest (also below a multi-platform index).
+# - Runs Trivy pinned by digest on <image>@<amd64 digest>: CycloneDX 1.7, no vulnerability database.
+# - Uploads the artifact sbom-<sha256 of "<image>:<tag>"> with sbom.cdx.json and ref.json.
+#   The aggregator finds it by that name and verifies it again before writing it.
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: 'Image without tag, e.g. ghcr.io/responsa/foo'
+        required: true
+        type: string
+      tag:
+        description: 'Tag in service, e.g. 1.2.3'
+        required: true
+        type: string
+      digest:
+        description: 'Digest written in the stack (index or amd64 manifest), sha256:...; empty when the stack has none'
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  sbom:
+    name: SBOM ${{ inputs.image }}:${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      packages: read
+    env:
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+      TRIVY_VERSION: '0.77.0'
+      IMAGE: ${{ inputs.image }}
+      TAG: ${{ inputs.tag }}
+      REQUESTED_DIGEST: ${{ inputs.digest }}
+      OUT_DIR: ${{ runner.temp }}/sbom
+      DOCKER_CONFIG: ${{ runner.temp }}/docker-config
+    outputs:
+      artifact: ${{ steps.name.outputs.artifact }}
+      digest: ${{ steps.resolve.outputs.digest }}
+    steps:
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^ghcr\.io/responsa/[a-z0-9][a-z0-9._/-]*$ ]] || { echo "::error::image must be ghcr.io/responsa/<name>"; exit 1; }
+          [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || { echo "::error::invalid tag"; exit 1; }
+          [[ -z "$REQUESTED_DIGEST" || "$REQUESTED_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::invalid digest"; exit 1; }
+
+      - name: Artifact name
+        id: name
+        run: |
+          set -euo pipefail
+          key=$(printf '%s' "$IMAGE:$TAG" | sha256sum | cut -d' ' -f1)
+          echo "artifact=sbom-$key" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR (read only)
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin > /dev/null
+
+      - name: Resolve the linux/amd64 manifest digest
+        id: resolve
+        run: |
+          set -euo pipefail
+          ref="$IMAGE:$TAG"
+          [ -n "$REQUESTED_DIGEST" ] && ref="$IMAGE@$REQUESTED_DIGEST"
+          docker manifest inspect -v "$ref" > "$RUNNER_TEMP/manifest.json"
+          if jq -e 'type == "array"' "$RUNNER_TEMP/manifest.json" > /dev/null; then
+            # Multi-platform index: the linux/amd64 entry without variant; attestations are unknown/unknown.
+            digest=$(jq -r '[.[] | select(.Descriptor.platform.os == "linux" and .Descriptor.platform.architecture == "amd64"
+              and ((.Descriptor.platform.variant // "") == ""))] | if length == 1 then .[0].Descriptor.digest else empty end' \
+              "$RUNNER_TEMP/manifest.json")
+          else
+            arch=$(jq -r '.Descriptor.platform.architecture // "amd64"' "$RUNNER_TEMP/manifest.json")
+            [ "$arch" = "amd64" ] || { echo "::error::single manifest for $arch, not amd64"; exit 1; }
+            digest=$(jq -r '.Descriptor.digest' "$RUNNER_TEMP/manifest.json")
+          fi
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::no unique linux/amd64 manifest for $ref"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Resolved $ref -> $IMAGE@$digest"
+
+      - name: Generate the SBOM with Trivy
+        env:
+          DIGEST: ${{ steps.resolve.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR" "$RUNNER_TEMP/trivy-cache"
+          docker run --rm -v "$DOCKER_CONFIG:/docker-config:ro" -e DOCKER_CONFIG=/docker-config \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -v "$OUT_DIR:/out" "$TRIVY_IMAGE" \
+            image --quiet --timeout 15m --image-src remote --platform linux/amd64 \
+            --format cyclonedx --output /out/sbom.cdx.json "$IMAGE@$DIGEST"
+          # The SBOM must describe the resolved digest: Trivy writes the reference it scanned.
+          jq -e --arg d "$DIGEST" '.bomFormat == "CycloneDX"
+            and ([.metadata.component.properties[]? | select(.name == "aquasecurity:trivy:RepoDigest") | .value
+                  | endswith("@" + $d)] | any)' "$OUT_DIR/sbom.cdx.json" > /dev/null \
+            || { echo "::error::the SBOM does not reference $DIGEST"; exit 1; }
+          echo "Components: $(jq '.components | length' "$OUT_DIR/sbom.cdx.json"), spec $(jq -r .specVersion "$OUT_DIR/sbom.cdx.json")"
+
+      - name: Write ref.json
+        env:
+          DIGEST: ${{ steps.resolve.outputs.digest }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq -n --arg image "$IMAGE" --arg tag "$TAG" --arg requestedDigest "$REQUESTED_DIGEST" \
+            --arg digest "$DIGEST" --arg platform "linux/amd64" --arg generator "trivy $TRIVY_VERSION" \
+            --arg repository "$REPOSITORY" --arg runId "$RUN_ID" \
+            --arg generatedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{image:$image, tag:$tag, requestedDigest:$requestedDigest, digest:$digest, platform:$platform,
+              generator:$generator, repository:$repository, runId:$runId, generatedAt:$generatedAt}' \
+            > "$OUT_DIR/ref.json"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: ${{ runner.temp }}/sbom
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Remove registry credentials
+        if: always()
+        run: rm -rf "$DOCKER_CONFIG"
