@@ -23,13 +23,19 @@ say ""
 
 # ---- 1. Image: vulnerabilities and secrets -------------------------------------------------
 REF="" SRC="" MOUNTS=()
-if [ "$IMAGE_PUSHED" = "true" ] && [ -n "$IMAGE_DIGEST" ] && [ -n "$IMAGE_NAME" ]; then
-  REF="$IMAGE_NAME@$IMAGE_DIGEST" SRC="remote"
+FIRST_TAG="${IMAGE_TAGS%%,*}"
+if [ "$IMAGE_PUSHED" = "true" ]; then
+  # pushed: by digest when the build reports one, otherwise by the first tag (builds pushed by buildx --push)
+  if [ -n "$IMAGE_DIGEST" ] && [ -n "$IMAGE_NAME" ]; then
+    REF="$IMAGE_NAME@$IMAGE_DIGEST"
+  else
+    REF="$FIRST_TAG"
+  fi
+  SRC="remote"
   DOCKER_CFG="${DOCKER_CONFIG:-$HOME/.docker}"
   # registry credentials of docker/login-action, read-only; Trivy picks them per registry host
   [ -f "$DOCKER_CFG/config.json" ] && MOUNTS=(-v "$DOCKER_CFG:/docker-config:ro" -e DOCKER_CONFIG=/docker-config)
-elif [ "$IMAGE_PUSHED" != "true" ] && [ -n "$IMAGE_TAGS" ]; then
-  FIRST_TAG="${IMAGE_TAGS%%,*}"
+elif [ -n "$FIRST_TAG" ]; then
   if "$DOCKER" image inspect "$FIRST_TAG" > /dev/null 2>&1; then
     REF="$FIRST_TAG" SRC="docker"
     MOUNTS=(-v /var/run/docker.sock:/var/run/docker.sock)
@@ -38,7 +44,7 @@ fi
 
 say "### Image"
 if [ -z "$REF" ]; then
-  say "Not scanned: image neither pushed with a digest nor loaded in the local daemon."
+  say "Not scanned: image neither pushed nor loaded in the local daemon."
 else
   say "\`$REF\` ($PLATFORM)"
   say ""

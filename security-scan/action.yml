@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ''
   digest:
-    description: 'Digest of the pushed image. With pushed=true the image is scanned from the registry'
+    description: 'Digest of the pushed image. With pushed=true the image is scanned from the registry by digest, or by the first tag when empty'
     required: false
     default: ''
   tags:
