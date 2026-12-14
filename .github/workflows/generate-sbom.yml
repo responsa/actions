@@ -42,8 +42,6 @@ jobs:
       IMAGE: ${{ inputs.image }}
       TAG: ${{ inputs.tag }}
       REQUESTED_DIGEST: ${{ inputs.digest }}
-      OUT_DIR: ${{ runner.temp }}/sbom
-      DOCKER_CONFIG: ${{ runner.temp }}/docker-config
     outputs:
       artifact: ${{ steps.name.outputs.artifact }}
       digest: ${{ steps.resolve.outputs.digest }}
@@ -54,6 +52,9 @@ jobs:
           [[ "$IMAGE" =~ ^ghcr\.io/responsa/[a-z0-9][a-z0-9._/-]*$ ]] || { echo "::error::image must be ghcr.io/responsa/<name>"; exit 1; }
           [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || { echo "::error::invalid tag"; exit 1; }
           [[ -z "$REQUESTED_DIGEST" || "$REQUESTED_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::invalid digest"; exit 1; }
+          # The runner context is not available in job-level env: paths are set here for the next steps.
+          echo "OUT_DIR=$RUNNER_TEMP/sbom" >> "$GITHUB_ENV"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
 
       - name: Artifact name
         id: name
