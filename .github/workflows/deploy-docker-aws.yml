@@ -205,3 +205,14 @@ jobs:
           url: 'https://node-red.internals.goresponsa.com/checkUrl'
           method: 'POST'
           data: '{ "agentName": "${{ env.HEALTHCHECK_AGENT_NAME }}", "text": "${{ inputs.sha }}", "retry": 3 }'
+      # report only: last step, never fails the job; scans the image left in the local daemon by docker build
+      - name: Security scan (report only)
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: responsa/actions/security-scan@security-scan-phase5
+        with:
+          tags: ${{ steps.login-ecr.outputs.registry }}/${{ inputs.name }}:${{ inputs.latest-tag }}
+          pushed: false
+          context: ${{ inputs.folder }}
+          dockerfile: ${{ inputs.dockerfile }}
+          artifact-name: security-scan-${{ inputs.name }}
